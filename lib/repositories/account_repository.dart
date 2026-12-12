@@ -204,6 +204,26 @@ class AccountRepository {
     });
   }
 
+  /// 删除账户及其储蓄方式与全部流水（不可恢复），返回删除的流水条数。
+  Future<int> deleteAccount(String id) async {
+    final db = await AppDatabase.instance.db;
+    var removedTx = 0;
+    await db.transaction((txn) async {
+      removedTx = await txn.delete(
+        'transactions',
+        where: 'account_id = ? OR peer_account_id = ?',
+        whereArgs: [id, id],
+      );
+      await txn.delete('saving_vehicles',
+          where: 'account_id = ?', whereArgs: [id]);
+      await txn.delete('recurring_rules',
+          where: 'account_id = ? OR peer_account_id = ?',
+          whereArgs: [id, id]);
+      await txn.delete('accounts', where: 'id = ?', whereArgs: [id]);
+    });
+    return removedTx;
+  }
+
   /// 新增自定义储蓄方式（用户主动添加，如「某某银行 3 年大额存单」）。
   Future<String> addSavingVehicle({
     required String accountId,

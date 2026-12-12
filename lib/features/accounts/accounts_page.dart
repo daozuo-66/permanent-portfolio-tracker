@@ -7,6 +7,7 @@ import '../../models/saving_vehicle.dart';
 import '../../providers/providers.dart';
 import '../../theme/app_colors.dart';
 import '../../utils/money_utils.dart';
+import '../transaction/tx_actions.dart';
 import 'account_detail_page.dart';
 import 'saving_plan_page.dart';
 
@@ -68,7 +69,7 @@ class _AccountsPageState extends ConsumerState<AccountsPage> {
             children: [
               _totalCard(total),
               const SizedBox(height: 12),
-              ...active.map(_accountCard),
+              ..._groupedCards(active),
               if (archived.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Align(
@@ -98,6 +99,32 @@ class _AccountsPageState extends ConsumerState<AccountsPage> {
         label: const Text('新增账户'),
       ),
     );
+  }
+
+  /// 按账户分组展示（现金 / 银行账户 / 电子钱包 / 信用账户 / 投资理财 / 充值卡）
+  List<Widget> _groupedCards(List<Account> list) {
+    final out = <Widget>[];
+    for (final g in AccountGroup.values) {
+      final items = list.where((a) => a.type.group == g).toList();
+      if (items.isEmpty) continue;
+      out.add(Padding(
+        padding: const EdgeInsets.fromLTRB(4, 10, 4, 6),
+        child: Row(
+          children: [
+            Text(g.label,
+                style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.muted)),
+            const SizedBox(width: 6),
+            Text('(${items.length})',
+                style: const TextStyle(fontSize: 11, color: AppColors.muted)),
+          ],
+        ),
+      ));
+      out.addAll(items.map(_accountCard));
+    }
+    return out;
   }
 
   Widget _totalCard(int total) {
@@ -195,6 +222,7 @@ class _AccountsPageState extends ConsumerState<AccountsPage> {
                       if (v == 'up') _moveAccount(a, -1);
                       if (v == 'down') _moveAccount(a, 1);
                       if (v == 'archive') _toggleAccountArchive(a);
+                      if (v == 'delete') _deleteAccount(a);
                     },
                     itemBuilder: (_) => [
                       const PopupMenuItem(
@@ -207,6 +235,11 @@ class _AccountsPageState extends ConsumerState<AccountsPage> {
                       PopupMenuItem(
                         value: 'archive',
                         child: Text(archived ? '恢复账户' : '归档账户'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'delete',
+                        child: Text('删除账户',
+                            style: TextStyle(color: AppColors.accent)),
                       ),
                     ],
                   ),
@@ -392,6 +425,37 @@ class _AccountsPageState extends ConsumerState<AccountsPage> {
     _refresh(a.id);
   }
 
+  /// 删除账户：连同其储蓄方式与该账户的全部流水一并删除，不可恢复。
+  Future<void> _deleteAccount(Account a) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除账户'),
+        content: Text('「${a.name}」及其下所有储蓄方式、该账户的全部流水都会被永久删除，'
+            '余额与统计会立即相应减少，且无法恢复。\n\n'
+            '如果只是想暂时不计入资产，建议改用「归档账户」。'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('永久删除',
+                  style: TextStyle(color: AppColors.accent))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await ref.read(accountRepoProvider).deleteAccount(a.id);
+    _expanded.remove(a.id);
+    TxActions.invalidate(ref);
+    _refresh();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已删除「${a.name}」'), duration: const Duration(seconds: 2)),
+    );
+  }
+
   Future<void> _openSavingVehicleDialog(Account a,
       [SavingVehicle? sv]) async {
     final form = await showDialog<_SvForm>(
@@ -470,18 +534,7 @@ class _SvForm {
       this.termMonths);
 }
 
-AssetClass _defaultAssetFor(AccountType type) {
-  switch (type) {
-    case AccountType.securities:
-      return AssetClass.equity;
-    case AccountType.gold:
-      return AssetClass.gold;
-    case AccountType.liability:
-      return AssetClass.liability;
-    default:
-      return AssetClass.cash;
-  }
-}
+AssetClass _defaultAssetFor(AccountType type) => type.defaultAssetClass;
 
 /* ---------- 新增/编辑账户弹窗 ---------- */
 
@@ -517,6 +570,96 @@ class _AccountDialogState extends State<_AccountDialog> {
     super.dispose();
   }
 
+  /// 两级选择：先选分组（现金/银行/钱包/信用/理财/充值卡），再选具体类型
+  Future<AccountType?> _pickAccountType(BuildContext context) async {
+    final group = await showModalBottomSheet<AccountGroup>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 16, 20, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('选择账户分组',
+                    style: TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w700)),
+              ),
+            ),
+            ...AccountGroup.values.map((g) => ListTile(
+                  dense: true,
+                  leading: Icon(_groupIcon(g),
+                      size: 20, color: AppColors.ink),
+                  title: Text(g.label, style: const TextStyle(fontSize: 14)),
+                  trailing:
+                      const Icon(Icons.chevron_right, size: 18,
+                          color: AppColors.muted),
+                  onTap: () => Navigator.pop(ctx, g),
+                )),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (group == null || !context.mounted) return null;
+    return showModalBottomSheet<AccountType>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('${group.label} · 选择类型',
+                    style: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w700)),
+              ),
+            ),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                children: group.types
+                    .map((t) => ListTile(
+                          dense: true,
+                          title: Text(t.label,
+                              style: const TextStyle(fontSize: 14)),
+                          subtitle: Text(t.defaultAssetClass.label,
+                              style: const TextStyle(
+                                  fontSize: 11, color: AppColors.muted)),
+                          trailing: const Icon(Icons.chevron_right,
+                              size: 18, color: AppColors.muted),
+                          onTap: () => Navigator.pop(ctx, t),
+                        ))
+                    .toList(),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  IconData _groupIcon(AccountGroup g) {
+    switch (g) {
+      case AccountGroup.cash:
+        return Icons.payments_outlined;
+      case AccountGroup.bank:
+        return Icons.account_balance_outlined;
+      case AccountGroup.wallet:
+        return Icons.account_balance_wallet_outlined;
+      case AccountGroup.credit:
+        return Icons.credit_card_outlined;
+      case AccountGroup.invest:
+        return Icons.trending_up;
+      case AccountGroup.card:
+        return Icons.card_giftcard_outlined;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isEdit = widget.account != null;
@@ -534,34 +677,47 @@ class _AccountDialogState extends State<_AccountDialog> {
                   labelText: '账户名称', hintText: '如：招商银行 / 支付宝'),
             ),
             const SizedBox(height: 12),
-            DropdownButtonFormField<AccountType>(
-              initialValue: _type,
-              decoration: const InputDecoration(labelText: '账户类型'),
-              items: AccountType.values
-                  .map((t) => DropdownMenuItem(
-                      value: t,
-                      child: Text(t.label, style: const TextStyle(fontSize: 14))))
-                  .toList(),
-              onChanged: (t) {
+            InkWell(
+              onTap: () async {
+                final t = await _pickAccountType(context);
                 if (t == null) return;
                 setState(() {
                   _type = t;
                   _assetClass = _defaultAssetFor(t);
                 });
               },
+              child: InputDecorator(
+                decoration: const InputDecoration(
+                  labelText: '账户类型',
+                  suffixIcon: Icon(Icons.chevron_right, size: 18),
+                ),
+                child: Text('${_type.group.label} · ${_type.label}',
+                    style: const TextStyle(fontSize: 14)),
+              ),
             ),
             const SizedBox(height: 12),
-            DropdownButtonFormField<AssetClass>(
-              initialValue: _assetClass,
-              decoration: const InputDecoration(labelText: '归属资产类别'),
-              items: AssetClass.values
-                  .map((c) => DropdownMenuItem(
-                      value: c,
-                      child: Text(c.label, style: const TextStyle(fontSize: 14))))
-                  .toList(),
-              onChanged: (c) {
-                if (c != null) setState(() => _assetClass = c);
-              },
+            const Text('归属资产类别',
+                style: TextStyle(fontSize: 12, color: AppColors.muted)),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: AssetClass.values.map((c) {
+                final selected = _assetClass == c;
+                return ChoiceChip(
+                  label: Text(c.label, style: const TextStyle(fontSize: 12)),
+                  selected: selected,
+                  showCheckmark: false,
+                  selectedColor: AppColors.ink,
+                  labelStyle: TextStyle(
+                      fontSize: 12,
+                      color: selected ? AppColors.surface : AppColors.ink),
+                  backgroundColor: AppColors.bg2,
+                  side: BorderSide(
+                      color: selected ? AppColors.ink : AppColors.rule),
+                  onSelected: (_) => setState(() => _assetClass = c),
+                );
+              }).toList(),
             ),
             const SizedBox(height: 12),
             TextField(

@@ -62,18 +62,16 @@ class PresetVehicles {
       'term_months': null,
     };
 
-    switch (type) {
-      case AccountType.bank:
-      case AccountType.alipay:
-      case AccountType.wechat:
+    switch (type.group) {
+      case AccountGroup.bank:
+      case AccountGroup.wallet:
         return [demand, time3y, cd, mmf, govBond, notice7d];
-      case AccountType.securities:
-        return [securitiesCash, goldEtf];
-      case AccountType.gold:
-        return [goldEtf];
-      case AccountType.liability:
+      case AccountGroup.invest:
+        return [securitiesCash, mmf, goldEtf];
+      case AccountGroup.credit:
         return [];
-      case AccountType.cash:
+      case AccountGroup.cash:
+      case AccountGroup.card:
         return [demand];
     }
   }
