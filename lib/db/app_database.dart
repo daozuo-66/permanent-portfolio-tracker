@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart' as p;
@@ -5,11 +7,18 @@ import 'package:path_provider/path_provider.dart';
 
 import 'seed.dart';
 
-/// 本地 SQLite 数据库。严格遵循产品方案 08 章 DDL，user_version = 2。
+/// 本地 SQLite 数据库。严格遵循产品方案 08 章 DDL。
+/// 当前 user_version = 4（v1.8 新增快捷标签系统）。
 class AppDatabase {
   AppDatabase._();
   static final AppDatabase instance = AppDatabase._();
   Database? _db;
+
+  /// 当前 schema 版本。改动时必须同步：
+  /// 1. version 参数
+  /// 2. _migrateV3ToV4 等迁移函数
+  /// 3. PRAGMA user_version
+  static const int currentVersion = 4;
 
   Future<Database> get db async => _db ??= await _open();
 
@@ -24,24 +33,173 @@ class AppDatabase {
     }
     return openDatabase(
       path,
-      version: 3,
+      version: currentVersion,
       onConfigure: (database) async {
         await database.execute('PRAGMA foreign_keys = ON');
       },
       onCreate: (database, version) async {
+        // 全新安装：旧表 + v1.8 新表一起建
         for (final sql in _schema) {
+          await database.execute(sql);
+        }
+        for (final sql in _v4Schema) {
           await database.execute(sql);
         }
         await Seed.insert(database);
+        // 全新安装也要写入快捷标签种子
+        await _seedQuickTags(database);
       },
-      // 建表语句全部为 IF NOT EXISTS，升级时重复执行只补齐缺失的表/视图/索引，
-      // 不清空任何已有数据（后续 schema 变更在此基础上追加 ALTER）。
+      // 版本链按序跑：for (v = oldVersion+1..newVersion) switch(v)
+      // 不用 else-if 链，避免多版本连续升级时漏跑某段
       onUpgrade: (database, oldVersion, newVersion) async {
-        for (final sql in _schema) {
-          await database.execute(sql);
+        for (int v = oldVersion + 1; v <= newVersion; v++) {
+          switch (v) {
+            case 4:
+              await _migrateV3ToV4(database, dbPath: path);
+              break;
+            // 未来 v1.9 → 5、v2.0 → 6 在这里继续 case
+            default:
+              debugPrint('未知迁移目标版本: $v');
+          }
         }
       },
+      onDowngrade: (database, oldVersion, newVersion) async {
+        // 降级不允许，直接抛错避免数据错乱
+        throw StateError('不支持从 v$oldVersion 降级到 v$newVersion');
+      },
     );
+  }
+
+  /// v1.7 (user_version=3) → v1.8 (user_version=4) 迁移
+  /// 变更点：新增 4 张表（quick_tags / transaction_tags / merchant_map / clipboard_ignored）
+  /// 设计：只增不删 + 事务原子 + 幂等可重入 + 先备份再迁移
+  static Future<void> _migrateV3ToV4(Database db, {String? dbPath}) async {
+    // ===== ① 先物理备份整个 db 文件（仅非 web 端）=====
+    if (!kIsWeb && dbPath != null) {
+      try {
+        final originalFile = File(dbPath);
+        if (await originalFile.exists()) {
+          final dir = await getApplicationDocumentsDirectory();
+          final backupDir = Directory(p.join(dir.path, 'backup'));
+          if (!await backupDir.exists()) {
+            await backupDir.create(recursive: true);
+          }
+          final ts = DateTime.now()
+              .toIso8601String()
+              .replaceAll(':', '')
+              .split('.')[0];
+          final backupFile = File(p.join(backupDir.path, 'v1.7_$ts.db'));
+          await originalFile.copy(backupFile.path);
+          debugPrint('已备份旧数据库到 ${backupFile.path}');
+        }
+      } catch (e) {
+        // 备份失败不阻断迁移，但打日志
+        debugPrint('备份旧数据库失败（不阻断迁移）: $e');
+      }
+    }
+
+    // ===== ② 整个迁移包在事务里 =====
+    await db.transaction((txn) async {
+      // 新建表（全部 IF NOT EXISTS，幂等）
+      for (final sql in _v4Schema) {
+        await txn.execute(sql);
+      }
+      // 写入 10 个内置快捷标签（INSERT OR IGNORE，幂等）
+      await _seedQuickTags(txn);
+      // 提升 user_version
+      await txn.execute('PRAGMA user_version = $currentVersion');
+    });
+    debugPrint('v1.7 → v1.8 迁移完成');
+  }
+
+  /// v1.8 新增的 4 张表（仅在迁移时执行，全新安装也走 onCreate）
+  static const List<String> _v4Schema = [
+    // 快捷标签表：内置 10 个 + 用户自定义
+    '''
+CREATE TABLE IF NOT EXISTS quick_tags (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  icon        TEXT,
+  usage_count INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL
+)
+''',
+    // 流水 ↔ 标签 关联表（多对多）
+    // ON DELETE CASCADE：删流水或删标签时自动清理关联
+    '''
+CREATE TABLE IF NOT EXISTS transaction_tags (
+  transaction_id TEXT NOT NULL,
+  tag_id         TEXT NOT NULL,
+  PRIMARY KEY (transaction_id, tag_id),
+  FOREIGN KEY (transaction_id) REFERENCES transactions(id) ON DELETE CASCADE,
+  FOREIGN KEY (tag_id)         REFERENCES quick_tags(id)     ON DELETE CASCADE
+)
+''',
+    // 商户名 → 分类映射表（内置 + 用户学习）
+    '''
+CREATE TABLE IF NOT EXISTS merchant_map (
+  keyword     TEXT PRIMARY KEY,
+  category_id TEXT,
+  default_tag TEXT,
+  updated_at  INTEGER NOT NULL
+)
+''',
+    // 剪贴板忽略表（同一文本 24 小时内只提示一次）
+    '''
+CREATE TABLE IF NOT EXISTS clipboard_ignored (
+  text_hash   TEXT PRIMARY KEY,
+  ignored_at  INTEGER NOT NULL
+)
+''',
+  ];
+
+  /// 10 个内置快捷标签种子（幂等：INSERT OR IGNORE）
+  static Future<void> _seedQuickTags(DatabaseExecutor db) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final seeds = <(String, String, String)>[
+      ('tag_food',    '吃饭', '🍜'),
+      ('tag_coffee',  '咖啡', '☕'),
+      ('tag_transit', '交通', '🚇'),
+      ('tag_shop',    '购物', '🛒'),
+      ('tag_daily',   '日用', '🧴'),
+      ('tag_rent',    '房租', '🏠'),
+      ('tag_util',    '水电', '💡'),
+      ('tag_fun',     '娱乐', '🎬'),
+      ('tag_med',     '医疗', '💊'),
+      ('tag_salary',  '工资', '💰'),
+    ];
+    for (final (id, name, icon) in seeds) {
+      await db.execute('''
+        INSERT OR IGNORE INTO quick_tags (id, name, icon, usage_count, created_at)
+        VALUES (?, ?, ?, 0, ?)
+      ''', [id, name, icon, now]);
+    }
+
+    // 内置商户映射种子：商户名 → 默认分类 + 默认标签
+    // 分类 ID 用占位符（cat_food 等），实际运行时由 Seed 表的分类 ID 替换
+    // 这里先存关键词 + 默认标签，分类映射在首次识别时动态查
+    final merchantSeeds = <(String, String)>[
+      ('星巴克', 'tag_coffee'),
+      ('瑞幸',   'tag_coffee'),
+      ('咖啡',   'tag_coffee'),
+      ('美团',   'tag_food'),
+      ('饿了么', 'tag_food'),
+      ('肯德基', 'tag_food'),
+      ('滴滴',   'tag_transit'),
+      ('高德',   'tag_transit'),
+      ('地铁',   'tag_transit'),
+      ('京东',   'tag_shop'),
+      ('淘宝',   'tag_shop'),
+      ('天猫',   'tag_shop'),
+      ('罗森',   'tag_daily'),
+      ('全家',   'tag_daily'),
+    ];
+    for (final (keyword, tagId) in merchantSeeds) {
+      await db.execute('''
+        INSERT OR IGNORE INTO merchant_map (keyword, category_id, default_tag, updated_at)
+        VALUES (?, NULL, ?, ?)
+      ''', [keyword, tagId, now]);
+    }
   }
 
   /// 8 张表 + 2 个余额视图，严格对齐方案 DDL。

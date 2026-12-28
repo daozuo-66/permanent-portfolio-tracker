@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../db/app_database.dart';
 import '../../models/account.dart';
 import '../../models/app_transaction.dart';
 import '../../models/asset_class.dart';
 import '../../models/category.dart';
 import '../../models/saving_vehicle.dart';
 import '../../providers/providers.dart';
+import '../../repositories/clipboard_repository.dart';
 import '../../theme/app_colors.dart';
 import '../../utils/date_utils.dart';
 import '../../utils/money_utils.dart';
@@ -14,10 +16,29 @@ import '../../widgets/amount_keyboard.dart';
 
 /// 记账录入页：四类交易 + 账户/储蓄方式两级选择 + 资产映射 + 金额键盘。
 /// 传入 [editTx] 时为编辑模式（会先删除原记录再按新参数重写）。
+/// 智能识别「改一下」流程复用 editTx 预填（未真实落库），通过 [pendingSource]
+/// 标记来源，保存时自动学习商户映射（merchant_map）。
 class TransactionPage extends ConsumerStatefulWidget {
   final DateTime? initialDate;
   final AppTransaction? editTx;
-  const TransactionPage({super.key, this.initialDate, this.editTx});
+
+  /// 智能识别带来的快捷标签 id（识别卡片命中商户默认标签时）。
+  final List<String> prefillTagIds;
+
+  /// 来源标记：'clipboard' 表示本页由智能识别唤起，保存后需学习商户映射。
+  final String? pendingSource;
+
+  /// 识别到的商户名（学习 merchant_map 的关键词）。
+  final String? pendingMerchant;
+
+  const TransactionPage({
+    super.key,
+    this.initialDate,
+    this.editTx,
+    this.prefillTagIds = const [],
+    this.pendingSource,
+    this.pendingMerchant,
+  });
 
   @override
   ConsumerState<TransactionPage> createState() => _TransactionPageState();
@@ -41,6 +62,10 @@ class _TransactionPageState extends ConsumerState<TransactionPage> {
   Future<List<Category>>? _catFuture;
 
   bool get _isEdit => widget.editTx != null;
+
+  /// 是否为智能识别唤起的「改一下」模式（预填对象未落库，保存时走普通 insert）。
+  bool get _isPrefill =>
+      widget.pendingSource != null && widget.pendingSource!.isNotEmpty;
 
   @override
   void initState() {
@@ -98,7 +123,7 @@ class _TransactionPageState extends ConsumerState<TransactionPage> {
     _catFuture ??= ref.read(accountRepoProvider).categories(_type);
     return Scaffold(
       appBar: AppBar(
-        title: Text(_isEdit ? '编辑记录' : '记一笔'),
+        title: Text(_isPrefill ? '确认这笔账单' : (_isEdit ? '编辑记录' : '记一笔')),
         leading: IconButton(
             icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context)),
       ),
@@ -629,7 +654,23 @@ class _TransactionPageState extends ConsumerState<TransactionPage> {
     try {
       final repo = ref.read(txRepoProvider);
       final note = _noteCtrl.text.isEmpty ? null : _noteCtrl.text;
-      if (_isEdit) {
+      if (_isPrefill) {
+        // 智能识别「改一下」：预填对象未落库，直接按新参数写入。
+        await repo.insert(
+          type: _type,
+          amount: _amount,
+          accountId: _accountId!,
+          savingVehicleId: _svId,
+          categoryId: _categoryId,
+          peerAccountId: _peerAccountId,
+          peerSavingVehicleId: _peerSvId,
+          happenedAt: _date,
+          note: note,
+          assetClass: _assetOverride,
+          source: widget.pendingSource ?? 'clipboard',
+          tagIds: widget.prefillTagIds,
+        );
+      } else if (_isEdit) {
         await repo.replaceLogical(
           widget.editTx!.id,
           type: _type,
@@ -658,6 +699,12 @@ class _TransactionPageState extends ConsumerState<TransactionPage> {
           assetClass: _assetOverride,
         );
       }
+
+      // 智能识别学习：用户改过分类后，按商户名更新 merchant_map，下次自动用。
+      if (_isPrefill && widget.pendingMerchant != null) {
+        await _learnMerchant(widget.pendingMerchant!, _categoryId);
+      }
+
       _invalidate();
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
@@ -665,6 +712,19 @@ class _TransactionPageState extends ConsumerState<TransactionPage> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  /// 商户学习：把「商户名 → 最终分类」写入 merchant_map（INSERT OR REPLACE）。
+  /// 关键词取商户名的归一化短词（去掉括号后缀，如「星巴克(静安寺店)」→「星巴克」）。
+  Future<void> _learnMerchant(String merchant, String? categoryId) async {
+    final keyword = merchant.split(RegExp(r'[(（]')).first.trim();
+    if (keyword.length < 2) return;
+    final db = await AppDatabase.instance.db;
+    await ClipboardRepository(db).learnMerchant(
+      keyword: keyword,
+      categoryId: categoryId,
+      tagId: null,
+    );
   }
 
   void _invalidate() {

@@ -2,6 +2,7 @@ import '../db/app_database.dart';
 import '../models/app_transaction.dart';
 import '../models/asset_class.dart';
 import '../utils/date_utils.dart';
+import 'clipboard_repository.dart';
 
 /// 交易流水写入与查询。余额由视图聚合派生，此处只写 transactions。
 class TransactionRepository {
@@ -10,6 +11,7 @@ class TransactionRepository {
       'tx_${DateTime.now().microsecondsSinceEpoch}_${_seq++}';
 
   /// 写入一笔交易。transfer / invest 写两条（源 out + 目标 in），用 related_id 关联。
+  /// [tagIds] 非空时，写入完成后绑定快捷标签（如智能识别命中商户默认标签）。
   /// 返回首条流水 id。
   Future<String> insert({
     required TxType type,
@@ -23,6 +25,7 @@ class TransactionRepository {
     String? note,
     AssetClass? assetClass,
     String source = 'manual',
+    List<String>? tagIds,
   }) async {
     final db = await AppDatabase.instance.db;
     final now = DateTime.now().toIso8601String();
@@ -74,6 +77,12 @@ class TransactionRepository {
       });
     }
 
+    Future<void> bindTags(String txId) async {
+      if (tagIds != null && tagIds.isNotEmpty) {
+        await ClipboardRepository(db).attachTags(txId, tagIds);
+      }
+    }
+
     if (type == TxType.expense) {
       final id = _genId();
       await writeRow(
@@ -83,6 +92,7 @@ class TransactionRepository {
           svId: savingVehicleId,
           catId: categoryId,
           cls: acctClass);
+      await bindTags(id);
       return id;
     } else if (type == TxType.income) {
       final id = _genId();
@@ -93,6 +103,7 @@ class TransactionRepository {
           svId: savingVehicleId,
           catId: categoryId,
           cls: acctClass);
+      await bindTags(id);
       return id;
     } else {
       // transfer / invest：源账户出、对手账户入
