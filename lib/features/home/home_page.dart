@@ -8,6 +8,7 @@ import '../../theme/app_colors.dart';
 import '../../utils/money_utils.dart';
 import '../../widgets/asset_donut_chart.dart';
 import '../../widgets/category_icon.dart';
+import '../../widgets/money_text.dart';
 import '../../widgets/trend_sparkline.dart';
 import '../settings/settings_page.dart';
 import '../transaction/transaction_page.dart';
@@ -55,13 +56,13 @@ class HomePage extends ConsumerWidget {
               ref.read(baseTypeProvider.notifier).set(next);
             },
             child: Text(
-              '切换基数 · ${base.label}',
+              base == BaseType.investable ? '看净资产' : '看可投资资产',
               style: const TextStyle(color: AppColors.ink, fontSize: 13),
             ),
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: FloatingActionButton(
         onPressed: () => Navigator.push(
           context,
           MaterialPageRoute(builder: (_) => const TransactionPage()),
@@ -72,8 +73,7 @@ class HomePage extends ConsumerWidget {
         }),
         backgroundColor: AppColors.ink,
         foregroundColor: AppColors.surface,
-        icon: const Icon(Icons.add),
-        label: const Text('记一笔'),
+        child: const Icon(Icons.add, size: 28),
       ),
       body: breakdownAsync.when(
         loading: () => const Center(child: CircularProgressIndicator()),
@@ -124,12 +124,7 @@ class HomePage extends ConsumerWidget {
           const Text('总资产',
               style: TextStyle(color: Color(0xFF9AA0A6), fontSize: 13)),
           const SizedBox(height: 6),
-          Text(MoneyUtil.format(total),
-              style: const TextStyle(
-                  color: AppColors.surface,
-                  fontSize: 34,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.5)),
+          MoneyText(total, color: AppColors.surface, mainSize: 34),
           const SizedBox(height: 4),
           Text(_diffText(diffData),
               style: TextStyle(color: diffColor, fontSize: 12)),
