@@ -11,6 +11,7 @@ import '../../theme/app_colors.dart';
 import '../../utils/date_utils.dart';
 import '../../utils/money_utils.dart';
 import '../../utils/tx_display.dart';
+import '../../widgets/category_icon.dart';
 import '../transaction/tx_actions.dart';
 
 /// 列表视图：月份切换 + 账户/储蓄方式/分类筛选 + 本月收支汇总 + 倒序流水。
@@ -443,14 +444,7 @@ class TxListView extends ConsumerWidget {
           padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
           child: Row(
             children: [
-              Container(
-                width: 10,
-                height: 10,
-                decoration: BoxDecoration(
-                  color: isOut ? AppColors.accent : AppColors.ink,
-                  shape: BoxShape.circle,
-                ),
-              ),
+              CategoryIcon.tile(categoryName: categoryName, isOut: isOut),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(

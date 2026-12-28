@@ -7,6 +7,7 @@ import '../../providers/providers.dart';
 import '../../theme/app_colors.dart';
 import '../../utils/money_utils.dart';
 import '../../widgets/asset_donut_chart.dart';
+import '../../widgets/category_icon.dart';
 import '../../widgets/trend_sparkline.dart';
 import '../settings/settings_page.dart';
 import '../transaction/transaction_page.dart';
@@ -31,7 +32,7 @@ class HomePage extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('永利记账'),
+        title: const Text('暖阳记账'),
         actions: [
           IconButton(
             tooltip: '设置',
@@ -92,12 +93,12 @@ class HomePage extends ConsumerWidget {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
             children: [
               _assetCard(total, diffAsync.value),
-              const SizedBox(height: 12),
+              const SizedBox(height: 16),
               _donutCard(breakdown, total, deviated, targetMap),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
               _trendCard(ref.watch(snapshotTrendProvider).value ?? const []),
-              const SizedBox(height: 12),
-              _recentCard(recentAsync),
+              const SizedBox(height: 8),
+              _recentCard(recentAsync, ref.watch(allCategoriesProvider).value ?? const []),
             ],
           );
         },
@@ -215,13 +216,9 @@ class HomePage extends ConsumerWidget {
   }
 
   Widget _trendCard(List<int> values) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.rule),
-      ),
+    // 去模板化：趋势卡不套白底边框，直接融入页面背景
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -241,14 +238,12 @@ class HomePage extends ConsumerWidget {
     );
   }
 
-  Widget _recentCard(AsyncValue<List<AppTransaction>> recentAsync) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.rule),
-      ),
+  Widget _recentCard(
+      AsyncValue<List<AppTransaction>> recentAsync, List<dynamic> categories) {
+    final categoryNames = {for (final c in categories) c.id as String: c.name as String};
+    // 去模板化：最近记录不套白底边框，直接融入页面背景
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -272,19 +267,20 @@ class HomePage extends ConsumerWidget {
               return Column(
                 children: list.map((t) {
                   final isOut = t.direction == Direction.output;
+                  final catName = t.categoryId != null
+                      ? categoryNames[t.categoryId]
+                      : null;
                   return Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Row(
                       children: [
-                        Container(
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(
-                                color: isOut ? AppColors.accent : AppColors.ink,
-                                shape: BoxShape.circle)),
-                        const SizedBox(width: 10),
+                        CategoryIcon.tile(
+                            categoryName: catName ?? t.type.label,
+                            isOut: isOut,
+                            size: 32),
+                        const SizedBox(width: 12),
                         Expanded(
-                          child: Text(t.type.label,
+                          child: Text(catName ?? t.type.label,
                               style: const TextStyle(
                                   fontWeight: FontWeight.w500,
                                   color: AppColors.ink)),
